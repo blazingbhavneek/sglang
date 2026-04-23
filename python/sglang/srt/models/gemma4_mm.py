@@ -845,32 +845,56 @@ class Gemma4ForConditionalGeneration(PreTrainedModel):
 
     def get_hidden_dim(self, module_name, layer_idx):
         # return input_dim, output_dim
+        config = self.config.text_config
+        layer_types = getattr(config, "layer_types", None)
+        layer_type = (
+            layer_types[layer_idx]
+            if layer_types is not None and 0 <= layer_idx < len(layer_types)
+            else None
+        )
+        if layer_type == "sliding_attention":
+            attn_head_dim = getattr(config, "swa_head_dim", config.head_dim)
+            num_kv_heads = getattr(
+                config, "swa_num_key_value_heads", config.num_key_value_heads
+            )
+        else:
+            attn_head_dim = config.head_dim
+            num_kv_heads = config.num_key_value_heads
+
+        intermediate_size = config.intermediate_size
+        if isinstance(intermediate_size, (list, tuple)):
+            assert len(set(intermediate_size)) == 1, (
+                "Currently SGLang requires uniform intermediate size for all layers. "
+                "Please file an issue if you need support for non-uniform intermediate sizes."
+            )
+            intermediate_size = intermediate_size[0]
+
+        num_kv_shared_layers = getattr(config, "num_kv_shared_layers", 0)
+        first_kv_shared_layer_idx = config.num_hidden_layers - num_kv_shared_layers
+        use_double_wide_mlp = getattr(config, "use_double_wide_mlp", False)
+        if (
+            use_double_wide_mlp
+            and num_kv_shared_layers > 0
+            and layer_idx >= first_kv_shared_layer_idx
+        ):
+            layer_intermediate_size = intermediate_size * 2
+        else:
+            layer_intermediate_size = intermediate_size
+
         if module_name == "qkv_proj":
             return (
-                self.config.hidden_size,
-                self.config.head_dim
-                * (
-                    self.config.num_attention_heads
-                    + self.config.num_key_value_heads * 2
-                ),
+                config.hidden_size,
+                attn_head_dim * (config.num_attention_heads + num_kv_heads * 2),
             )
         elif module_name == "o_proj":
             return (
-                self.config.head_dim * self.config.num_attention_heads,
-                self.config.hidden_size,
+                attn_head_dim * config.num_attention_heads,
+                config.hidden_size,
             )
         elif module_name == "gate_up_proj":
-            assert len(set(self.config.intermediate_size)) == 1, (
-                "Currently SGLang requires uniform intermediate size for all layers. "
-                "Please file an issue if you need support for non-uniform intermediate sizes."
-            )
-            return self.config.hidden_size, self.config.intermediate_size[0] * 2
+            return config.hidden_size, layer_intermediate_size * 2
         elif module_name == "down_proj":
-            assert len(set(self.config.intermediate_size)) == 1, (
-                "Currently SGLang requires uniform intermediate size for all layers. "
-                "Please file an issue if you need support for non-uniform intermediate sizes."
-            )
-            return self.config.intermediate_size[0], self.config.hidden_size
+            return layer_intermediate_size, config.hidden_size
         else:
             raise NotImplementedError()
 

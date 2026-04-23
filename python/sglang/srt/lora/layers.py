@@ -10,6 +10,12 @@ from sglang.srt.distributed import (
     tensor_model_parallel_all_gather,
     tensor_model_parallel_all_reduce,
 )
+from sglang.srt.layers.clippable_linear import (
+    ClippableColumnParallelLinear,
+    ClippableGateUpParallelLinear,
+    ClippableQKVParallelLinear,
+    ClippableRowParallelLinear,
+)
 from sglang.srt.layers.linear import (
     ColumnParallelLinear,
     MergedColumnParallelLinear,
@@ -779,6 +785,102 @@ class ReplicatedLinearWithLoRA(BaseLayerWithLoRA):
         return B
 
 
+class ClippableColumnParallelLinearWithLoRA(ColumnParallelLinearWithLoRA):
+    """Column-parallel LoRA wrapper that preserves Gemma4 activation clamps."""
+
+    def __init__(
+        self,
+        base_layer: ClippableColumnParallelLinear,
+        lora_backend: BaseLoRABackend,
+    ) -> None:
+        super().__init__(base_layer.linear, lora_backend)
+        self.input_min = base_layer.input_min
+        self.input_max = base_layer.input_max
+        self.output_min = base_layer.output_min
+        self.output_max = base_layer.output_max
+
+    def forward(self, input_: torch.Tensor):
+        x = torch.clamp(input_, self.input_min, self.input_max)
+        output, _ = super().forward(x)
+        return torch.clamp(output, self.output_min, self.output_max)
+
+
+class ClippableRowParallelLinearWithLoRA(RowParallelLinearWithLoRA):
+    """Row-parallel LoRA wrapper that preserves Gemma4 activation clamps."""
+
+    def __init__(
+        self,
+        base_layer: ClippableRowParallelLinear,
+        lora_backend: BaseLoRABackend,
+    ) -> None:
+        super().__init__(base_layer.linear, lora_backend)
+        self.input_min = base_layer.input_min
+        self.input_max = base_layer.input_max
+        self.output_min = base_layer.output_min
+        self.output_max = base_layer.output_max
+
+    def forward(self, input_: torch.Tensor, skip_all_reduce=False):
+        x = torch.clamp(input_, self.input_min, self.input_max)
+        output, _ = super().forward(x, skip_all_reduce=skip_all_reduce)
+        return torch.clamp(output, self.output_min, self.output_max)
+
+
+class ClippableQKVParallelLinearWithLoRA(QKVParallelLinearWithLoRA):
+    """QKV LoRA wrapper that preserves Gemma4 activation clamps."""
+
+    def __init__(
+        self,
+        base_layer: ClippableQKVParallelLinear,
+        lora_backend: BaseLoRABackend,
+    ) -> None:
+        super().__init__(base_layer.qkv_proj, lora_backend)
+        self.input_min = base_layer.input_min
+        self.input_max = base_layer.input_max
+        self.q_output_min = base_layer.q_output_min
+        self.q_output_max = base_layer.q_output_max
+        self.k_output_min = base_layer.k_output_min
+        self.k_output_max = base_layer.k_output_max
+        self.v_output_min = base_layer.v_output_min
+        self.v_output_max = base_layer.v_output_max
+        self.q_size = base_layer.q_size
+        self.kv_size = base_layer.kv_size
+
+    def forward(self, hidden_states: torch.Tensor):
+        x = torch.clamp(hidden_states, self.input_min, self.input_max)
+        qkv, _ = super().forward(x)
+        q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+        q = torch.clamp(q, self.q_output_min, self.q_output_max)
+        k = torch.clamp(k, self.k_output_min, self.k_output_max)
+        v = torch.clamp(v, self.v_output_min, self.v_output_max)
+        return q, k, v
+
+
+class ClippableGateUpParallelLinearWithLoRA(MergedColumnParallelLinearWithLoRA):
+    """Gate-up LoRA wrapper that preserves Gemma4 activation clamps."""
+
+    def __init__(
+        self,
+        base_layer: ClippableGateUpParallelLinear,
+        lora_backend: BaseLoRABackend,
+    ) -> None:
+        super().__init__(base_layer.gate_up_proj, lora_backend)
+        self.input_min = base_layer.input_min
+        self.input_max = base_layer.input_max
+        self.gate_output_min = base_layer.gate_output_min
+        self.gate_output_max = base_layer.gate_output_max
+        self.up_output_min = base_layer.up_output_min
+        self.up_output_max = base_layer.up_output_max
+        self.proj_size = base_layer.proj_size
+
+    def forward(self, x: torch.Tensor):
+        x = torch.clamp(x, self.input_min, self.input_max)
+        gate_up, _ = super().forward(x)
+        gate, up = gate_up.split([self.proj_size, self.proj_size], dim=-1)
+        gate = torch.clamp(gate, self.gate_output_min, self.gate_output_max)
+        up = torch.clamp(up, self.up_output_min, self.up_output_max)
+        return gate, up
+
+
 class FusedMoEWithLoRA(BaseLayerWithLoRA):
     """
     Wrapper around FusedMoE that integrates LoRA into the MoE computation.
@@ -1056,6 +1158,10 @@ def get_lora_layer(
 ) -> BaseLayerWithLoRA:
     supported_layer_types = {
         # the order matters
+        ClippableQKVParallelLinear: ClippableQKVParallelLinearWithLoRA,
+        ClippableGateUpParallelLinear: ClippableGateUpParallelLinearWithLoRA,
+        ClippableColumnParallelLinear: ClippableColumnParallelLinearWithLoRA,
+        ClippableRowParallelLinear: ClippableRowParallelLinearWithLoRA,
         FusedMoE: FusedMoEWithLoRA,
         ParallelLMHead: ParallelLMHeadWithLoRA,
         VocabParallelEmbedding: VocabParallelEmbeddingWithLoRA,

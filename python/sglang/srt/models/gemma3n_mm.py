@@ -500,6 +500,14 @@ class Gemma3nForConditionalGeneration(PreTrainedModel):
 
     def get_hidden_dim(self, module_name, layer_idx):
         # return input_dim, output_dim
+        intermediate_size = self.config.intermediate_size
+        if isinstance(intermediate_size, (list, tuple)):
+            assert len(set(intermediate_size)) == 1, (
+                "Currently SGLang requires uniform intermediate size for all layers. "
+                "Please file an issue if you need support for non-uniform intermediate sizes."
+            )
+            intermediate_size = intermediate_size[0]
+
         if module_name == "qkv_proj":
             return (
                 self.config.hidden_size,
@@ -515,17 +523,9 @@ class Gemma3nForConditionalGeneration(PreTrainedModel):
                 self.config.hidden_size,
             )
         elif module_name == "gate_up_proj":
-            assert len(set(self.config.intermediate_size)) == 1, (
-                "Currently SGLang requires uniform intermediate size for all layers. "
-                "Please file an issue if you need support for non-uniform intermediate sizes."
-            )
-            return self.config.hidden_size, self.config.intermediate_size[0] * 2
+            return self.config.hidden_size, intermediate_size * 2
         elif module_name == "down_proj":
-            assert len(set(self.config.intermediate_size)) == 1, (
-                "Currently SGLang requires uniform intermediate size for all layers. "
-                "Please file an issue if you need support for non-uniform intermediate sizes."
-            )
-            return self.config.intermediate_size[0], self.config.hidden_size
+            return intermediate_size, self.config.hidden_size
         else:
             raise NotImplementedError()
 

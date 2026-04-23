@@ -166,25 +166,54 @@ class LoRAAdapter(nn.Module):
                 k_name = weight_name.replace("q_proj", "k_proj")
                 v_name = weight_name.replace("q_proj", "v_proj")
                 qkv_name = weight_name.replace("q_proj", "qkv_proj")
+                layer_id = get_layer_id(weight_name)
+                missing_rows = weights[q_name].shape[0]
+                if (
+                    ".lora_B." in weight_name
+                    and layer_id is not None
+                    and (k_name not in weights or v_name not in weights)
+                ):
+                    layer_types = getattr(self.base_hf_config, "layer_types", None)
+                    layer_type = (
+                        layer_types[layer_id]
+                        if layer_types is not None and 0 <= layer_id < len(layer_types)
+                        else None
+                    )
+                    if layer_type == "sliding_attention":
+                        head_dim = getattr(
+                            self.base_hf_config,
+                            "swa_head_dim",
+                            self.base_hf_config.head_dim,
+                        )
+                        num_kv_heads = getattr(
+                            self.base_hf_config,
+                            "swa_num_key_value_heads",
+                            self.base_hf_config.num_key_value_heads,
+                        )
+                    else:
+                        head_dim = self.base_hf_config.head_dim
+                        num_kv_heads = self.base_hf_config.num_key_value_heads
+                    missing_rows = max(1, num_kv_heads) * head_dim
+                missing_weight = weights[q_name].new_zeros(
+                    (missing_rows, *weights[q_name].shape[1:])
+                )
 
                 # If k_proj doesn't have lora, initialize it to zero
-                k_proj_weight = (
-                    weights[k_name]
-                    if "k_proj" in target_module
-                    else torch.zeros_like(weights[v_name])
-                )
+                k_proj_weight = weights[k_name] if k_name in weights else missing_weight
+                v_proj_weight = weights[v_name] if v_name in weights else missing_weight
                 weights[qkv_name] = torch.cat(
                     (
                         weights[q_name],
                         k_proj_weight,
-                        weights[v_name],
+                        v_proj_weight,
                     ),
                     0,
                 )
                 weights.pop(q_name)
-                if "k_proj" in target_module:
+                if k_name in weights:
                     weights.pop(k_name)
-                weights.pop(v_name)
+                if v_name in weights:
+                    weights.pop(v_name)
             elif "qkv_proj" in weight_name:
                 # If qkv_proj is already stacked, we normalize it following the SGL convention.
                 qkv_name = weight_name
